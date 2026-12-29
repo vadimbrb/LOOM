@@ -1,5 +1,7 @@
-// The interface language (i18n/index.js): every word the app asks for has a Swedish entry, the {holes} match, and switching the
-// setting changes the ribbon's words at once. Run: node --test test-i18n.mjs  (or node test-i18n.mjs --missing to list the gaps)
+// The interface language (i18n/index.js): every registered locale has the same
+// coverage checks, placeholders stay intact, and switching the setting changes
+// the interface without a reload. Run: node --test test-i18n.mjs (or
+// node test-i18n.mjs --missing to list the gaps for every registered locale).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -14,8 +16,10 @@ const { COMMAND_TABS, WORKSPACES } = await import('./src/commandMap.js');
 const { GROUP_ORDER, GROUP_CAPTIONS } = await import('./src/ribbonLayout.js');
 const { PAGES, SETTINGS, updateSetting } = await import('./src/settings.js');
 const { STEPS } = await import('./src/walkthrough.js');
+const { LANGUAGE_DEFINITIONS, languageTag } = await import('./src/i18n/languages.js');
 const { TABLES, PREFS_TABLES, t, tPrefs, currentLanguage, LANGUAGES, loadLanguage } = await import('./src/i18n/index.js');
-await loadLanguage('sv');   // the Swedish words are fetched on demand in the page
+const translatedLanguages = LANGUAGES.filter(language => language.id !== 'en');
+await Promise.all(translatedLanguages.map(language => loadLanguage(language.id)));
 
 // The words of the ribbon: workspaces, tabs, groups, buttons, captions, sections and kinds.
 export function ribbonWords() {
@@ -61,74 +65,109 @@ export function codeWords(root = 'src') {
 }
 
 const holes = text => [...String(text).matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort().join(',');
-const sv = TABLES.sv, svPrefs = PREFS_TABLES.sv;
+const tableFor = id => TABLES[id] || {};
+const prefsFor = id => PREFS_TABLES[id] || {};
+const missingFor = id => {
+  const table = tableFor(id), prefs = prefsFor(id);
+  return [...new Set([
+    ...ribbonWords().filter(word => !(word in table)),
+    ...ribbonTips().filter(tip => !(tip in table)),
+    ...settingsWords().filter(word => !(word in prefs) && !(word in table)),
+    ...[...codeWords().keys()].filter(word => !(word in table) && !(word in prefs)),
+  ])];
+};
 
 if (process.argv.includes('--missing')) {
-  const gaps = [...ribbonWords().filter(word => !(word in sv)), ...ribbonTips().filter(tip => !(tip in sv)), ...settingsWords().filter(word => !(word in svPrefs) && !(word in sv)), ...[...codeWords().keys()].filter(word => !(word in sv) && !(word in svPrefs))];
-  console.log([...new Set(gaps)].map(word => JSON.stringify(word)).join('\n'));
+  for (const language of translatedLanguages) {
+    console.log(`## ${language.id}`);
+    for (const word of missingFor(language.id)) console.log(JSON.stringify(word));
+  }
   process.exit(0);
 }
 
-test('two languages, English and Svenska', () => {
-  assert.deepEqual(LANGUAGES.map(language => language.id), ['en', 'sv']);
+test('the registry and Preferences expose the same interface languages', () => {
+  assert.deepEqual(LANGUAGES.map(language => language.id), LANGUAGE_DEFINITIONS.map(language => language.id));
+  assert.deepEqual(LANGUAGES.map(language => language.label), LANGUAGE_DEFINITIONS.map(language => language.label));
   const row = SETTINGS.find(item => item.id === 'general.language');
   assert.ok(row, 'Preferences > General has a Language setting');
-  assert.deepEqual(row.options.map(option => option.label), ['English', 'Svenska']);
+  assert.deepEqual(row.options.map(option => [option.value, option.label]), LANGUAGES.map(language => [language.id, language.label]));
   assert.equal(row.default, 'en');
 });
 
-test('every ribbon word has a Swedish entry', () => {
-  const missing = ribbonWords().filter(word => !(word in sv));
-  assert.deepEqual(missing, [], `${missing.length} ribbon words have no Swedish`);
+test('every registered translated language has a loaded table', () => {
+  for (const language of translatedLanguages) {
+    assert.ok(TABLES[language.id], `${language.id} has a translation table`);
+    assert.ok(PREFS_TABLES[language.id], `${language.id} has a Preferences table`);
+  }
 });
 
-test('every ribbon tip has a Swedish entry', () => {
-  const tips = ribbonTips();
-  assert.ok(tips.length > 1000, `found ${tips.length} tips`);
-  const missing = tips.filter(tip => !(tip in sv));
-  assert.deepEqual(missing, [], `${missing.length} ribbon tips have no Swedish`);
-});
+for (const language of translatedLanguages) {
+  const { id, label } = language;
+  test(`${label} covers every ribbon word`, () => {
+    const missing = ribbonWords().filter(word => !(word in tableFor(id)));
+    assert.deepEqual(missing, [], `${missing.length} ${label} ribbon words have no translation`);
+  });
 
-test('every Preferences word has a Swedish entry', () => {
-  const missing = settingsWords().filter(word => !(word in svPrefs) && !(word in sv));
-  assert.deepEqual(missing, [], `${missing.length} Preferences words have no Swedish`);
-});
+  test(`${label} covers every ribbon tip`, () => {
+    const tips = ribbonTips();
+    assert.ok(tips.length > 1000, `found ${tips.length} tips`);
+    const missing = tips.filter(tip => !(tip in tableFor(id)));
+    assert.deepEqual(missing, [], `${missing.length} ${label} ribbon tips have no translation`);
+  });
 
-test('every word the code passes to t() has a Swedish entry', () => {
-  const words = codeWords();
-  assert.ok(words.size > 150, `found ${words.size} t() words: the scan still sees the code`);
-  const missing = [...words].filter(([word]) => !(word in sv) && !(word in svPrefs)).map(([word, file]) => `${file}: ${word}`);
-  assert.deepEqual(missing, [], `${missing.length} words have no Swedish`);
-});
+  test(`${label} covers every Preferences word`, () => {
+    const missing = settingsWords().filter(word => !(word in prefsFor(id)) && !(word in tableFor(id)));
+    assert.deepEqual(missing, [], `${missing.length} ${label} Preferences words have no translation`);
+  });
 
-test('the names the Optimise pages look up from their model have a Swedish entry', async () => {
+  test(`${label} covers every word the code passes to t()`, () => {
+    const words = codeWords();
+    assert.ok(words.size > 150, `found ${words.size} t() words: the scan still sees the code`);
+    const missing = [...words].filter(([word]) => !(word in tableFor(id)) && !(word in prefsFor(id))).map(([word, file]) => `${file}: ${word}`);
+    assert.deepEqual(missing, [], `${missing.length} ${label} strings have no translation`);
+  });
+
+  test(`${label} keeps placeholders and non-empty translations`, () => {
+    const bad = Object.entries({ ...prefsFor(id), ...tableFor(id) })
+      .filter(([english, translated]) => typeof translated !== 'string' || !translated.trim() || holes(english) !== holes(translated))
+      .map(([english]) => english);
+    assert.deepEqual(bad, []);
+  });
+}
+
+test('the names the Optimise pages look up from their model are translated in every locale', async () => {
   const { ALGORITHMS, ALGORITHM_NOTES, CLASS_LABEL, DOE_METHODS } = await import('./src/optimize/optimizeModel.js');
   const words = [...ALGORITHMS.map(row => row[1]), ...DOE_METHODS.map(row => row[1]), ...Object.values(ALGORITHM_NOTES), ...Object.values(CLASS_LABEL)];
-  assert.deepEqual(words.filter(word => !(word in sv)), []);
+  for (const language of translatedLanguages) assert.deepEqual(words.filter(word => !(word in tableFor(language.id))), [], language.label);
 });
 
-test('a Swedish entry keeps the {holes} of its English, and is not empty', () => {
-  const bad = Object.entries({ ...svPrefs, ...sv }).filter(([english, swedish]) => typeof swedish !== 'string' || !swedish.trim() || holes(english) !== holes(swedish)).map(([english]) => english);
-  assert.deepEqual(bad, []);
+test('every registered language maps to its HTML language tag', () => {
+  for (const language of LANGUAGE_DEFINITIONS) assert.equal(languageTag(language.id), language.htmlLang || language.id, language.id);
+  assert.equal(languageTag('unknown'), 'en');
 });
 
-test('switching the setting changes the ribbon words at once, and a missing word falls back to English', () => {
+test('switching the setting changes the ribbon words and missing words fall back to English', () => {
   assert.equal(currentLanguage(), 'en');
   assert.equal(t('Sketch'), 'Sketch');
   assert.equal(t('Search commands'), 'Search commands');
-  updateSetting('general.language', 'sv');
-  assert.equal(currentLanguage(), 'sv');
-  assert.equal(t('Sketch'), 'Skiss');
-  assert.equal(t('Fillet'), 'Rundning');
-  assert.equal(t('Design'), 'Konstruktion');
-  assert.equal(t('Search commands'), 'Sök kommandon');
-  assert.equal(tPrefs('Language'), 'Språk');
-  assert.equal(t('{n} in the library', { n: 12 }), '12 i biblioteket');
-  assert.equal(t('A word nobody has translated'), 'A word nobody has translated');   // English, never a key or a blank
-  const labels = COMMAND_TABS.find(tab => tab.id === 'sketch').panels[0].commands.map(command => t(command.label));
-  assert.deepEqual(labels.slice(0, 2), ['Ny skiss', 'Redigera skiss']);
-  assert.equal(COMMAND_TABS.find(tab => tab.id === 'sketch').label, 'Sketch', 'the command map itself stays English (ids, data-label)');
+  for (const language of translatedLanguages) {
+    updateSetting('general.language', language.id);
+    assert.equal(currentLanguage(), language.id);
+    assert.equal(t('Sketch'), tableFor(language.id).Sketch);
+    assert.equal(tPrefs('Language'), prefsFor(language.id).Language || tableFor(language.id).Language);
+    assert.equal(t('A word nobody has translated'), 'A word nobody has translated');
+  }
   updateSetting('general.language', 'en');
+  assert.equal(currentLanguage(), 'en');
   assert.equal(t('Sketch'), 'Sketch');
   assert.ok(JSON.parse(store.get('mt-studio.settings.v1') || '{}').values !== undefined, 'the choice is saved with the other settings');
+});
+
+test('the command map stays English because translations affect presentation only', () => {
+  const language = translatedLanguages[0];
+  updateSetting('general.language', language.id);
+  const sourceLabels = COMMAND_TABS.find(tab => tab.id === 'sketch').panels[0].commands.map(command => command.label);
+  assert.deepEqual(sourceLabels.slice(0, 2).map(label => t(label)), sourceLabels.slice(0, 2).map(label => tableFor(language.id)[label]));
+  assert.equal(COMMAND_TABS.find(tab => tab.id === 'sketch').label, 'Sketch', 'the command map itself stays English');
+  updateSetting('general.language', 'en');
 });

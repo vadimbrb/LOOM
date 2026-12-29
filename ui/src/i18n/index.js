@@ -9,13 +9,15 @@
 // the document's own language (documents/Languages.jsx), not this one. Messages from the server are English for now.
 import { useSyncExternalStore } from 'react';
 import { getValues, setValues, subscribe } from '../settings.js';
+import { LANGUAGE_DEFINITIONS, LANGUAGES } from './languages.js';
+export { LANGUAGES } from './languages.js';
 
-export const LANGUAGES = [{ id: 'en', label: 'English' }, { id: 'sv', label: 'Svenska' }];
-// The Swedish words (360 KB) are fetched only when Swedish is chosen, not with the first page: English shows until they land.
-const LOADERS = { sv: () => import('./sv.js') };
-export const TABLES = { en: {}, sv: null };
+// Non-English words are fetched only when their language is chosen, not with the first page.
+const LOADERS = Object.fromEntries(LANGUAGE_DEFINITIONS.filter(definition => definition.load).map(definition => [definition.id, definition.load]));
+const emptyTable = definition => definition.id === 'en' ? {} : null;
+export const TABLES = Object.fromEntries(LANGUAGE_DEFINITIONS.map(definition => [definition.id, emptyTable(definition)]));
 // Words of the Preferences window, looked up there before the main table: a word can read differently there (Extend, Size, Bottom ...).
-export const PREFS_TABLES = { en: {}, sv: null };
+export const PREFS_TABLES = Object.fromEntries(LANGUAGE_DEFINITIONS.map(definition => [definition.id, emptyTable(definition)]));
 const SETTING = 'general.language';
 
 const loading = {};
